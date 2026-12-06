@@ -54,10 +54,18 @@ async def run_command(
     command: list[str],
     timeout: float,
     on_event=None,
+    env: dict | None = None,
 ) -> RunResult:
-    """执行命令；超时则 SIGTERM 后 SIGKILL 整个进程组，等全部退出才返回。"""
+    """执行命令；超时则 SIGTERM 后 SIGKILL 整个进程组，等全部退出才返回。
+
+    env: 追加到子进程的环境变量（在 os.environ 之上覆盖），冒烟用例不传则行为不变。
+    """
     started = time.monotonic()
     loop = asyncio.get_running_loop()
+
+    child_env = None
+    if env:
+        child_env = {**os.environ, **env}
 
     # 新会话 -> 独立进程组，组首进程 pid == pgid，子进程同组
     proc = await asyncio.create_subprocess_exec(
@@ -65,6 +73,7 @@ async def run_command(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
+        env=child_env,
     )
     pgid = os.getpgid(proc.pid)
     if on_event:

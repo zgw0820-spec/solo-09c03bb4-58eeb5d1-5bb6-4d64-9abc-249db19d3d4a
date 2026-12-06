@@ -14,6 +14,7 @@ import time
 import uuid
 from itertools import combinations
 
+from .relay import RELAY_SCENARIOS, RelayRound
 from .runner import run_command
 from .tests.registry import MODULES, TestCase, all_cases
 
@@ -70,6 +71,7 @@ class Round:
     def to_dict(self) -> dict:
         return {
             "id": self.id,
+            "kind": "smoke",
             "status": self.status,
             "selected_modules": self.selected_modules,
             "max_launches": self.max_launches,
@@ -90,8 +92,10 @@ class Round:
 
 
 class RoundManager:
+    """轮次名额管理：冒烟与联调共用一个“当前轮次”槽位，每次只跑一轮。"""
+
     def __init__(self) -> None:
-        self.current: Round | None = None
+        self.current: Round | RelayRound | None = None
         self.history: list[dict] = []
 
     def start_round(self, selected_modules: list[str], max_launches: int) -> Round:
@@ -102,7 +106,17 @@ class RoundManager:
         round_obj._task = asyncio.create_task(self._run(round_obj))
         return round_obj
 
-    def get_round(self, round_id: str) -> Round | None:
+    def start_relay_round(self, scenario: str) -> RelayRound:
+        if scenario not in RELAY_SCENARIOS:
+            raise ValueError(f"未知联调场景: {scenario}")
+        if self.current is not None and not self.current.settled:
+            raise RuntimeError("上一轮测试尚未收尾，请等待结束后再发起新一轮")
+        round_obj = RelayRound(scenario)
+        self.current = round_obj
+        round_obj._task = asyncio.create_task(self._run_relay(round_obj))
+        return round_obj
+
+    def get_round(self, round_id: str) -> Round | RelayRound | None:
         if self.current and self.current.id == round_id:
             return self.current
         for snapshot in self.history:
@@ -122,6 +136,21 @@ class RoundManager:
             if round_obj.status == "running":
                 round_obj.status = "failed"
                 round_obj.reason = round_obj.reason or "轮次未达放行条件"
+            round_obj.settled = True
+            self.history.append(round_obj.to_dict())
+
+    async def _run_relay(self, round_obj: RelayRound) -> None:
+        try:
+            await round_obj.run()
+        except Exception as exc:  # 防御性兜底：异常也要让轮次收尾
+            round_obj.status = "failed"
+            round_obj.reason = f"联调调度异常: {exc!r}"
+            round_obj.log("error", round_obj.reason)
+        finally:
+            round_obj.finished_at = time.monotonic()
+            if round_obj.status == "running":
+                round_obj.status = "failed"
+                round_obj.reason = round_obj.reason or "联调未达通过条件"
             round_obj.settled = True
             self.history.append(round_obj.to_dict())
 
