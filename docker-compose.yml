@@ -1,0 +1,15 @@
+services:
+  gateway-ci-web:
+    build: .
+    image: gateway-ci-web:latest
+    container_name: gateway-ci-web
+    ports:
+      - "8000:8000"
+    # PID 1 直接托管 uvicorn；用例以独立进程组运行，超时杀整组
+    init: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/meta')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
